@@ -1064,12 +1064,13 @@ async function gameMenu(game) {
   if (game.status === 'running') {
     buttons.push({ label: 'Edit game', value: 'edit' }, { label: 'Add player', value: 'add' }, { label: 'Remove player', value: 'remove' });
   } else {
-    buttons.push({ label: 'Rename', value: 'rename' }, { label: 'Reopen game', value: 'reopen' });
+    buttons.push({ label: 'Edit results', value: 'results' }, { label: 'Rename', value: 'rename' }, { label: 'Reopen game', value: 'reopen' });
   }
   buttons.push({ label: 'Delete game', value: 'delete', cls: 'danger' }, { label: 'Close', value: null });
   const choice = await modal(game.name, h('p', { class: 'muted small' }, game.status === 'running' ? 'Running game' : 'Finished game'), buttons);
   try {
     if (choice === 'edit') await editGameDialog(game);
+    else if (choice === 'results') await editResultsDialog(game);
     else if (choice === 'rename') {
       const name = h('input', { class: 'input', maxlength: '40', value: game.name });
       const res = await modal('Rename game', field('Name', name), [{ label: 'Cancel', value: null },
@@ -1107,6 +1108,124 @@ async function editGameDialog(game) {
     },
   ]);
   if (res) rerender(res);
+}
+
+/** Correct a finished game without reopening it: players, buy-ins, places and payouts. */
+async function editResultsDialog(game) {
+  const cur = game.group.currency;
+  const g = await api('GET', `/groups/${game.group.id}`);
+  let rows = game.players.slice().sort((a, b) => (a.place || 99) - (b.place || 99)).map(p => ({
+    user_id: p.user_id, name: p.name, buy_ins: p.buy_ins, place: p.place, payout: p.payout || 0, deal_bp: p.deal_bp,
+  }));
+  const buyIn = h('input', { class: 'input', inputmode: 'decimal', value: String(game.buy_in / 100) });
+  const list = h('div');
+  const total = h('div', { class: 'total-bar' });
+  const addWrap = h('div');
+  const buyInCents = () => { const b = parseMoney(buyIn.value); return isNaN(b) ? 0 : b; };
+  const pot = () => buyInCents() * rows.reduce((a, r) => a + (r.buy_ins || 0), 0);
+  const updateTotal = () => {
+    const sum = rows.reduce((a, r) => a + (isNaN(r.payout) ? 0 : r.payout), 0);
+    const p = pot();
+    total.className = 'total-bar ' + (sum === p ? 'ok' : 'bad');
+    total.textContent = '';
+    total.append(h('span', null, `Pot ${money(p, cur)}`), h('span', null, `Payouts ${money(sum, cur)}` +
+      (sum === p ? ' ✓' : sum < p ? ` (${money(p - sum, cur)} left)` : ` (${money(sum - p, cur)} too much)`)));
+  };
+  const render = () => {
+    list.textContent = '';
+    const n = rows.length;
+    rows.forEach((r, i) => {
+      const place = h('select', { class: 'input', 'aria-label': `${r.name} place` },
+        [...Array(n).keys()].map(k => h('option', { value: String(k + 1) }, ordinal(k + 1))));
+      place.value = String(r.place);
+      place.addEventListener('change', () => {
+        const np = Number(place.value);
+        const other = rows.find(o => o !== r && o.place === np);
+        if (other) other.place = r.place; // swap so places stay unique
+        r.place = np;
+        rows.sort((a, b) => a.place - b.place);
+        render();
+      });
+      const bi = h('input', { class: 'input num', inputmode: 'numeric', value: String(r.buy_ins), 'aria-label': `${r.name} buy-ins` });
+      bi.addEventListener('input', () => {
+        const v = Number(bi.value);
+        const ok = /^\d+$/.test(bi.value.trim()) && v >= 1 && v <= 99;
+        bi.classList.toggle('bad', !ok);
+        r.buy_ins = ok ? v : 0;
+        updateTotal();
+      });
+      const pay = h('input', { class: 'input num', inputmode: 'decimal', value: String((r.payout || 0) / 100), 'aria-label': `${r.name} payout` });
+      pay.addEventListener('input', () => {
+        const v = pay.value.trim() === '' ? 0 : parseMoney(pay.value);
+        pay.classList.toggle('bad', isNaN(v));
+        r.payout = v;
+        updateTotal();
+      });
+      list.append(h('div', { class: 'editrow' },
+        h('div', { class: 'top' }, h('b', null, r.name),
+          n > 2 ? h('button', { class: 'iconbtn', type: 'button', 'aria-label': `Remove ${r.name}`, onclick: () => {
+            rows.splice(i, 1);
+            rows.forEach((o, k) => { o.place = k + 1; });
+            render();
+          } }, '×') : null),
+        h('div', { class: 'cells' },
+          h('label', null, 'Place', place), h('label', null, 'Buy-ins', bi), h('label', null, `Gets (${cur})`, pay))));
+    });
+    addWrap.textContent = '';
+    const inGame = new Set(rows.map(r => r.user_id));
+    const avail = g.members.filter(m => !inGame.has(m.id) && !m.disabled);
+    if (avail.length) {
+      const sel = h('select', { class: 'input' }, h('option', { value: '' }, '+ Add a player who was missing…'),
+        avail.map(m => h('option', { value: String(m.id) }, m.display_name)));
+      sel.addEventListener('change', () => {
+        const m = avail.find(x => String(x.id) === sel.value);
+        if (!m) return;
+        rows.push({ user_id: m.id, name: m.display_name, buy_ins: 1, place: rows.length + 1, payout: 0, deal_bp: 0 });
+        render();
+      });
+      addWrap.append(sel);
+    }
+    updateTotal();
+  };
+  buyIn.addEventListener('input', updateTotal);
+  const recalc = () => {
+    const p = pot();
+    if (!p) { toast('Enter the buy-in and buy-ins first.', true); return; }
+    let weights;
+    if (game.finish_kind === 'deal' && rows.every(r => r.deal_bp != null) && rows.some(r => r.deal_bp > 0)) {
+      weights = rows.map(r => r.deal_bp);
+    } else {
+      const bps = game.payout_bp.slice(0, rows.length);
+      const sum = bps.reduce((a, b) => a + b, 0);
+      if (sum !== 10000) bps[0] += 10000 - sum;
+      weights = rows.map(r => bps[r.place - 1] || 0);
+    }
+    const amounts = allocate(p, weights, 100);
+    rows.forEach((r, i) => { r.payout = amounts[i]; });
+    render();
+  };
+  const body = h('div', null,
+    h('p', { class: 'muted small' }, 'Fix a wrong entry without replaying the game. Rounding is undone and the payment list is rebuilt; payments that stay the same keep their “paid” mark. WhatsApp is not sent again automatically.'),
+    field(`Buy-in (${cur})`, buyIn), list, addWrap, total,
+    h('div', { class: 'btnrow' }, h('button', { class: 'btn small', type: 'button', onclick: recalc },
+      game.finish_kind === 'deal' ? 'Recalculate from deal %' : 'Recalculate from places')));
+  render();
+  const res = await modal('Edit results', body, [
+    { label: 'Cancel', value: null },
+    {
+      label: 'Save', cls: 'primary',
+      onClick: async () => {
+        const b = buyInCents();
+        if (!b) throw new Error('Enter the buy-in amount.');
+        if (rows.some(r => !r.buy_ins)) throw new Error('Every player needs 1 to 99 buy-ins.');
+        if (rows.some(r => isNaN(r.payout) || r.payout < 0)) throw new Error('Check the payout amounts.');
+        return api('PUT', `/games/${game.id}/results`, {
+          buy_in: b, players: rows.map(r => ({ user_id: r.user_id, buy_ins: r.buy_ins, place: r.place, payout: r.payout })),
+        });
+      },
+    },
+  ]);
+  if (res) { rerender(res); toast('Results updated'); }
 }
 
 async function addPlayerDialog(game) {

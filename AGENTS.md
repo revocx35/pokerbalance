@@ -50,7 +50,9 @@ happens right after a game ends, so rounding afterwards needs "Send again" (docu
 - Don't verify login throttles by looping requests against a running server; use the unit tests
   (fake clock) / in-process client.
 - `games.round_stack` holds the previous payouts for Revert; any change to payouts outside rounding
-  must reset it (finish/deal/reopen do).
+  must reset it (finish/deal/reopen/edit-results do).
+- `PUT /games/{id}/results` (finished games only) replaces players/buy-ins/places/payouts in one go;
+  the UI's "Recalculate" mirrors `finish_last_standing` (structure trimmed to N, excess to 1st) via `allocate()`.
 
 - Sign-in on an `http://` page silently fails (browser drops the `Secure` cookie, login "just refreshes").
   `Guard` 308-redirects when a trusted proxy reports `X-Forwarded-Proto: http`; app.js also jumps to https.

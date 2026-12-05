@@ -211,6 +211,18 @@ class DealIn(Strict):
         return v
 
 
+class ResultEntry(Strict):
+    user_id: int
+    buy_ins: Annotated[int, Field(ge=1, le=99)]
+    place: Annotated[int, Field(ge=1, le=60)]
+    payout: Annotated[int, Field(ge=0, le=10**13)]
+
+
+class ResultsIn(Strict):
+    buy_in: Money
+    players: Annotated[list[ResultEntry], Field(min_length=2, max_length=60)]
+
+
 class RoundIn(Strict):
     action: Annotated[str, Field(pattern="^(more|revert)$")]
 
@@ -751,6 +763,23 @@ def round_payouts(game_id: int, body: RoundIn, ctx: Admin):
         g = games.get_game(ctx.conn, game_id)  # fresh round_stack under the write lock (double tap)
         _finished(g)
         games.round_action(ctx.conn, g, body.action)
+    return games.game_view(ctx.conn, games.get_game(ctx.conn, game_id))
+
+
+@router.put("/games/{game_id}/results")
+def edit_results(game_id: int, body: ResultsIn, ctx: Admin):
+    """Correct a finished game in place (players, buy-ins, places, payouts) without reopening it."""
+    g = _game_for(ctx, game_id)
+    _finished(g)
+    entries = [e.model_dump() for e in body.players]
+    members = _members(ctx.conn, g["group_id"])
+    current = {r[0] for r in ctx.conn.execute("SELECT user_id FROM game_players WHERE game_id = ?", (game_id,))}
+    if any(e["user_id"] not in members and e["user_id"] not in current for e in entries):
+        raise err(400, "Every player must be a member of the group.")
+    with db.tx(ctx.conn):
+        g = games.get_game(ctx.conn, game_id)  # re-check under the write lock (reopened meanwhile?)
+        _finished(g)
+        games.edit_results(ctx.conn, g, body.buy_in, entries)
     return games.game_view(ctx.conn, games.get_game(ctx.conn, game_id))
 
 

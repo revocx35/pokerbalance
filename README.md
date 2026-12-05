@@ -20,6 +20,11 @@ pay whom with the fewest possible payments. Mobile-first and installable as a PW
 - **Round numbers:** *Round* turns e.g. 258 / 142 into 250 / 150; *Round more* goes further
   (200 / 200), *Revert* steps back. The pot total never changes, nobody's prize is wiped out, and the
   step never gets bigger than the smallest prize.
+- **Edit finished games:** game menu → *Edit results* corrects a wrong entry without replaying the game:
+  buy-in, each player's buy-ins, place and payout, a forgotten or wrongly added player. *Recalculate from
+  places* (or *from deal %*) re-splits the pot; the payouts must add up to the pot. Rounding is undone and the
+  payment list is rebuilt (payments that stay the same keep their "paid" tick). *Reopen game* is still there to
+  continue a game that ended by mistake.
 - **Who pays whom:** the fewest transfers possible, preferring round amounts (100s, 50s, 10s...).
   Tick payments off as paid, share the result (WhatsApp etc.) with one tap.
 - **WhatsApp results (optional):** connect a [wa_logger](https://github.com/revocx35/wa_logger) API token under

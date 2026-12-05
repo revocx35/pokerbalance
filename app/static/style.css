@@ -276,3 +276,13 @@ table.tbl .r { text-align: right; }
   .fab { right: calc(50% - 370px); }
 }
 .offline { background: var(--gold); color: #1b1404; text-align: center; font-size: .85rem; font-weight: 600; padding: 4px; }
+
+/* ---------- edit finished results */
+.editrow { padding: 8px 0; border-top: 1px solid var(--line); }
+.editrow:first-of-type { border-top: 0; }
+.editrow .top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.editrow .top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editrow .cells { display: grid; grid-template-columns: 76px 64px 1fr; gap: 8px; }
+.editrow .cells label { display: flex; flex-direction: column; gap: 3px; font-size: .75rem; color: var(--muted); }
+.editrow .cells .input { width: 100%; min-height: 40px; padding: 7px 9px; }
+.editrow .cells .input.num { text-align: right; }

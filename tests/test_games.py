@@ -142,3 +142,78 @@ def test_user_with_history_cannot_be_deleted(admin):
     admin.delete(f"/users/{ids[0]}", expect=409)
     extra = admin.post("/users", {"username": "temp", "display_name": "T"})["user"]["id"]
     admin.delete(f"/users/{extra}")
+
+
+def _finished_game(admin, n=4):
+    gid, ids = group_with_players(admin, n)
+    game = admin.post(f"/groups/{gid}/games", {"name": "G", "buy_in": 10000, "payout_bp": [7000, 3000],
+                                               "players": ids})
+    gm = f"/games/{game['id']}"
+    for uid in reversed(ids[1:]):
+        v = admin.post(f"{gm}/players/{uid}/bust")
+    assert v["status"] == "finished"
+    return gid, ids, gm
+
+
+def test_edit_finished_results(admin):
+    gid, ids, gm = _finished_game(admin)
+    v = admin.post(f"{gm}/round", {"action": "more"})
+    assert v["rounding"]["step"]
+    # mark a payment that will survive the edit unchanged? (here: everything changes, so all reset)
+    entry = lambda uid, place, payout, buy_ins=1: {"user_id": uid, "buy_ins": buy_ins, "place": place, "payout": payout}
+    # P1 actually won, P0 had a forgotten rebuy: pot 50000 split 35000/15000
+    body = {"buy_in": 10000, "players": [entry(ids[1], 1, 35000), entry(ids[0], 2, 15000, 2),
+                                         entry(ids[2], 3, 0), entry(ids[3], 4, 0)]}
+    v = admin.put(f"{gm}/results", body)
+    by = {p["user_id"]: p for p in v["players"]}
+    assert v["status"] == "finished" and v["pot"] == 50000
+    assert by[ids[1]]["place"] == 1 and by[ids[1]]["payout"] == 35000 and by[ids[1]]["base_payout"] == 35000
+    assert by[ids[0]]["buy_ins"] == 2 and by[ids[0]]["net"] == -5000
+    assert v["rounding"]["step"] is None and not v["rounding"]["can_revert"]
+    bal = {p["user_id"]: p["net"] for p in v["players"]}
+    for t in v["transfers"]:
+        bal[t["from"]] += t["amount"]
+        bal[t["to"]] -= t["amount"]
+    assert all(x == 0 for x in bal.values())
+    # unchanged payments keep their paid mark
+    t = v["transfers"][0]
+    admin.put(f"{gm}/transfers/{t['id']}", {"paid": True})
+    v = admin.put(f"{gm}/results", body)
+    assert [x["paid"] for x in v["transfers"] if (x["from"], x["to"], x["amount"]) == (t["from"], t["to"], t["amount"])] == [True]
+    g = admin.get(f"/groups/{gid}")
+    st = {s["user_id"]: s for s in g["standings"]}
+    assert st[ids[1]]["wins"] == 1 and st[ids[1]]["net"] == 25000
+    # remove a player and add a group member who wasn't in the game
+    extra = admin.post("/users", {"username": "late", "display_name": "Late"})["user"]["id"]
+    admin.post(f"/groups/{gid}/members", {"user_id": extra})
+    body2 = {"buy_in": 10000, "players": [entry(ids[1], 1, 30000), entry(ids[0], 2, 10000),
+                                          entry(extra, 3, 0), entry(ids[2], 4, 0)]}
+    v = admin.put(f"{gm}/results", body2)
+    assert {p["user_id"] for p in v["players"]} == {ids[0], ids[1], ids[2], extra}
+    # reopening afterwards still works: winner alive, others busted
+    v = admin.post(f"{gm}/reopen")
+    assert v["alive"] == 1 and [p["user_id"] for p in v["players"] if not p["busted"]] == [ids[1]]
+
+
+def test_edit_results_validation(admin):
+    gid, ids, gm = _finished_game(admin, 3)
+    e = lambda uid, place, payout: {"user_id": uid, "buy_ins": 1, "place": place, "payout": payout}
+    ok = [e(ids[0], 1, 21000), e(ids[1], 2, 9000), e(ids[2], 3, 0)]
+    bad = [
+        [e(ids[0], 1, 21000), e(ids[1], 2, 9000), e(ids[2], 3, 1)],     # doesn't add up to the pot
+        [e(ids[0], 1, 21000), e(ids[1], 1, 9000), e(ids[2], 3, 0)],     # duplicate place
+        [e(ids[0], 1, 21000), e(ids[1], 2, 9000), e(ids[2], 4, 0)],     # gap
+        [e(ids[0], 1, 21000), e(ids[0], 2, 9000), e(ids[2], 3, 0)],     # player twice
+        [e(ids[0], 1, 30000)],                                            # too few
+    ]
+    for players in bad:
+        admin.put(f"{gm}/results", {"buy_in": 10000, "players": players}, expect=400)
+    outsider = admin.post("/users", {"username": "outsider", "display_name": "O"})["user"]["id"]
+    admin.put(f"{gm}/results", {"buy_in": 10000, "players": ok[:2] + [e(outsider, 3, 0)]}, expect=400)
+    admin.put(f"{gm}/results", {"buy_in": 10000, "players": ok, "x": 1}, expect=400)
+    uid, bob = new_member(admin, "bob")
+    admin.post(f"/groups/{gid}/members", {"user_id": uid})
+    bob.put(f"{gm}/results", {"buy_in": 10000, "players": ok}, expect=403)
+    admin.put(f"{gm}/results", {"buy_in": 10000, "players": ok})
+    admin.post(f"{gm}/reopen")
+    admin.put(f"{gm}/results", {"buy_in": 10000, "players": ok}, expect=409)

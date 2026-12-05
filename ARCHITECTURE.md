@@ -57,6 +57,12 @@ nothing is lost to floating point. The UI formats them.
   moves enumerates them all and keeps the roundest (score per amount: 100s > 50s > 10s > 5s > whole).
   Groups > 8 people or a blown search budget fall back to greedy. Transfers are regenerated whenever
   payouts change (paid flags reset).
+- **Editing finished results** (`PUT /games/{id}/results`, `games.edit_results`): the admin sends the full
+  corrected list (buy-in; per player buy-ins, place, payout). Places must be 1..N without gaps, payouts must sum
+  to the pot, players must be group members (or already in the game). Payouts become the new `base_payout`,
+  `round_stack` is cleared, `bust_seq` is rewritten from the places (winner — or the players still in at a deal —
+  not busted) so a later *Reopen* stays consistent, and transfers are regenerated; a paid flag survives only for a
+  transfer with the same from/to/amount. WhatsApp is not re-sent automatically ("Send again").
 - **Group "still to pay"** nets all unpaid transfers per player and runs the same solver.
 - **No framework in the UI** and no inline script/style, so the CSP can be `script-src 'self'; style-src 'self'`.
   DOM is built with a small `h()` helper (text nodes only → no HTML injection).

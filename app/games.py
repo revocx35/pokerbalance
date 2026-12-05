@@ -120,6 +120,56 @@ def apply_deal(conn: sqlite3.Connection, game, shares: dict[int, int]) -> None:
     _store_results(conn, game, players, "deal")
 
 
+def edit_results(conn: sqlite3.Connection, game, buy_in: int, entries: list[dict]) -> None:
+    """Correct a finished game: players, buy-ins, places and payouts are replaced as given.
+
+    `entries` = [{user_id, buy_ins, place, payout}]. Places must be 1..N without gaps or
+    duplicates and the payouts must add up to the pot. Rounding history is dropped
+    (the given payouts become the new base) and the payment list is rebuilt; payments that
+    stay exactly the same keep their "paid" mark.
+    """
+    n = len(entries)
+    if n < 2:
+        raise err(400, "A game needs at least two players.")
+    if len({e["user_id"] for e in entries}) != n:
+        raise err(400, "A player is listed twice.")
+    if sorted(e["place"] for e in entries) != list(range(1, n + 1)):
+        raise err(400, f"Give every player a different place from 1 to {n}.")
+    pot = buy_in * sum(e["buy_ins"] for e in entries)
+    total = sum(e["payout"] for e in entries)
+    if total != pot:
+        raise err(400, "The payouts must add up to the pot.")
+    gid = game["id"]
+    old = {p["user_id"]: p for p in player_rows(conn, gid)}
+    # Players still in at the end (deal) stay "not busted", so a later Reopen behaves sensibly.
+    alive_before = sum(1 for p in old.values() if p["bust_seq"] is None)
+    alive = 1 if game["finish_kind"] != "deal" else max(2, min(alive_before, n))
+    paid_before = {(t["from_user"], t["to_user"], t["amount"]): (t["paid"], t["paid_at"]) for t in conn.execute(
+        "SELECT * FROM transfers WHERE game_id = ? AND paid = 1", (gid,))}
+    conn.execute("UPDATE games SET buy_in = ?, round_stack = '[]' WHERE id = ?", (buy_in, gid))
+    keep = {e["user_id"] for e in entries}
+    for uid in set(old) - keep:
+        conn.execute("DELETE FROM game_players WHERE game_id = ? AND user_id = ?", (gid, uid))
+    for e in entries:
+        bust_seq = None if e["place"] <= alive else n - e["place"] + 1
+        prev = old.get(e["user_id"])
+        deal_bp = prev["deal_bp"] if prev else None
+        if game["finish_kind"] == "deal" and prev is None:
+            deal_bp = 0
+        conn.execute(
+            "INSERT INTO game_players(game_id, user_id, buy_ins, bust_seq, place, deal_bp, base_payout, payout) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(game_id, user_id) DO UPDATE SET buy_ins = excluded.buy_ins, "
+            "bust_seq = excluded.bust_seq, place = excluded.place, deal_bp = excluded.deal_bp, "
+            "base_payout = excluded.base_payout, payout = excluded.payout",
+            (gid, e["user_id"], e["buy_ins"], bust_seq, e["place"], deal_bp, e["payout"], e["payout"]))
+    game = get_game(conn, gid)
+    regenerate_transfers(conn, game, player_rows(conn, gid))
+    for t in conn.execute("SELECT * FROM transfers WHERE game_id = ?", (gid,)).fetchall():
+        hit = paid_before.pop((t["from_user"], t["to_user"], t["amount"]), None)
+        if hit:
+            conn.execute("UPDATE transfers SET paid = 1, paid_at = ? WHERE id = ?", (hit[1], t["id"]))
+
+
 def reopen(conn: sqlite3.Connection, game) -> None:
     conn.execute("UPDATE game_players SET place = NULL, deal_bp = NULL, base_payout = NULL, payout = NULL "
                  "WHERE game_id = ?", (game["id"],))
